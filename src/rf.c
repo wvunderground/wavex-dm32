@@ -127,10 +127,11 @@ static char section = '-';	// 'A', 'B' or '-' (no lock)
 static uint32_t cur_hz;
 static int cur_am, cur_wide, open_now, forced_mute;
 static uint16_t cur_tone;
-#define SQ_EMPTY 100		// #259: polls of 20 ms: 2 s
-static uint8_t sq_empty;	// #259: polls in a row, while open, that the noise has said the channel is empty
+#define SQ_HOLD 25		// #259: polls of 20 ms: half a second, while the level is still near the station's
+#define SQ_ROOM 12		// #259: dB under the station that was on
+static uint8_t sq_empty;	// #259: polls, while open, that the noise has said the channel is empty
 static uint8_t sq_over;	// polls the noise has been over the threshold while open (the squelch tail)
-static int16_t sq_pk;		// 1.7: the level while open, its peak falling 3 dB a poll (the squelch tail: a carrier that went)
+static int16_t sq_sta;	// #259: the level of the station that is on, while the noise reading says it is there; sinks 1 dB a poll. 0: none
 static int settle;		// readings to skip after a tune: the noise reading needs ~40 ms
 static int am_i = AM_TOP, am_hold;
 static uint16_t am_prev, saved_4a = 0xFFFF;
@@ -417,7 +418,7 @@ void rf_tune_tone(uint32_t hz, int wide, uint16_t ctcss_x10, uint16_t dcs)
 	am_set(am && !want_ssb);
 	ssb_set(want_ssb);
 	if (want_ssb) am = 1;		// the squelch / level code takes it as AM below
-	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0;	// a new frequency: no tail carried over
+	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0; sq_sta = 0;	// a new frequency: no tail carried over
 	if (decode_route) c7_fm_rx(wide);
 	rf.hz = hz; rf.am = (uint8_t)am; rf.open = 0; rf.carrier = 0;
 }
@@ -507,18 +508,22 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	// it ... SQ 9 24 dB over). 1.1.2 let the level open A's squelch by itself: where the empty channel reads high, or
 	// one reading jumped, it opened and the tail held it, so A hissed at every level up to 7 or 8. Opening is the
 	// noise reading's job again, on both sections; holding still covers weak FM on A and multipath near a station
-	// #259: but not for ever. The quiet reading is the lowest of 10 MHz, learnt only while shut: on a channel noisier
-	// than that (-84 dBm over a quiet -122: a desk with a PC) a strong signal opened it and the noise then held it, at
-	// SQ 9 too, until another channel. Noise that not even SQ 1 takes for a signal, without a break for 2 s, ends it. A
-	// weak station or multipath reads better now and then, and starts the count again
-	if (!open_now || noise < 43 + 6) sq_empty = 0; else if (sq_empty < SQ_EMPTY) sq_empty++;
-	if (sq && !cur_am && open_now && sq_empty < SQ_EMPTY && quiet_db[qs] && dbm >= quiet_db[qs] + 6 + 2 * sq) want = 1;
+	// #259: that quiet reading could be 30 dB under a channel's own noise, which then held the squelch open for ever. So the
+	// level is held against the station that was on, not against an empty channel: within SQ_ROOM of it, half a second at
+	// most. Nothing is learnt, so a scan, the battery saver or a transmission has nothing to spoil
+	if (!sq || !open_now) sq_sta = 0;
+	if (sq && noise < (open_now ? thr + 6 : thr)) sq_sta = (int16_t)(!sq_sta || dbm >= sq_sta ? dbm : sq_sta - 1);
+	// only noise that not even SQ 1 takes for a signal counts: a weak station that reads between the two stays
+	if (!open_now || noise < 43) sq_empty = 0;
+	else if (noise < 43 + 6) sq_empty = sq_empty > 2 ? sq_empty - 2 : 0;
+	else if (sq_empty < SQ_HOLD) sq_empty++;
+	if (sq && !cur_am && open_now && sq_empty < SQ_HOLD && sq_sta && dbm >= sq_sta - SQ_ROOM) want = 1;
 	if (cur_ssb) {			// SSB has no carrier: by the signal level, held 0.5 s through the pauses in speech
 		want = !sq || dbm >= -118 + 3 * sq;
 		if (want || !open_now) sq_over = 0; else if (++sq_over < 25) want = 1;
 	}
 	else if (want || !open_now) sq_over = 0;
-	else if (++sq_over < 12) want = 1;			// 12 polls of 20 ms: about a quarter of a second of tail
+	else if (++sq_over < 12 && (cur_am || sq_empty < SQ_HOLD)) want = 1;	// 12 polls of 20 ms: about a quarter of a second of tail (#259: not after the half second)
 	// 1.7 (GitHub #125, Discord: the squelch tail): the hold above is for a weak or fading station; a carrier that
 	// was well over the empty channel's level and is now down at it, with the noise saying nothing is there, has
 	// gone: the speaker shuts at once instead of playing a quarter of a second of noise. A weak station (never 12 dB
@@ -528,12 +533,10 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	// fallen 20 dB or more under its peak to within 16 dB of the floor, with the noise reading well into the empty
 	// channel's, has gone too: there the level sank slowly after a close transmitter let go, so "at the floor" came only
 	// as the quarter second ran out. A strong station's multipath (a noisy reading, its level still high) keeps it open
-	int q0 = quiet_db[qs];
-	if (sq && open_now && !cur_am && !cur_ssb && q0 && noise >= thr &&
-	    ((sq_pk >= q0 + 12 && dbm <= q0 + 4) || (sq_pk >= q0 + 24 && dbm <= sq_pk - 20 && dbm <= q0 + 16 && noise >= thr + 6))) {
+	// #259: by the station's own level too: 30 dB under it, with the noise reading an empty channel's
+	if (sq && open_now && !cur_am && !cur_ssb && sq_sta && noise >= thr + 6 && dbm <= sq_sta - 30) {
 		want = 0; sq_over = 12; rf.ste_n++;
 	}
-	sq_pk = (int16_t)(open_now && dbm < sq_pk - 3 ? sq_pk - 3 : dbm);
 	int open = want && (tone_ok || monitor) && !forced_mute;
 	if (open != open_now) { open_now = open; speaker(open && !peek_mute); }
 	rf.open = (uint8_t)open;

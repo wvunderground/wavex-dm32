@@ -166,7 +166,7 @@ int main(void)
 		polls(40);
 		regs[0x65] = 30; regs[0x67] = 98; polls(3);		// a weak station: noise 30 (under 37), the level 1 dB over the floor
 		int w1 = rf.open; regs[0x65] = 55; regs[0x67] = 96; polls(1);
-		int w2 = rf.open; polls(12);
+		int w2 = rf.open; polls(25);
 		check(N("1.7: a weak station fading out keeps the hold, then shuts"), w1 && w2 && !rf.open, "");
 		carrier(); for (int i = 0; i < 3; i++) rf_poll(-1);
 		quiet(); rf_poll(-1);
@@ -183,7 +183,7 @@ int main(void)
 		polls(40);
 		// ... but a moderate station (16 dB over) fading to that level with a noisy reading keeps the hold
 		regs[0x65] = 20; regs[0x67] = 128; polls(3); regs[0x65] = 55; regs[0x67] = 112; polls(1);
-		int m1 = rf.open; polls(12);
+		int m1 = rf.open; polls(25);
 		check(N("1.7 test2: a station 16 dB over the floor fading out keeps the hold, then shuts"), m1 && !rf.open, "");
 		polls(40);
 		// ... and a noise reading only just over the threshold (a strong station's multipath) doesn't count
@@ -304,8 +304,20 @@ int main(void)
 		start(0x4819); rf_tune(146520000, 0, 0); READS(-122, 55); for (int i = 0; i < 50; i++) rf_poll(3);
 		READS(-104, 30); for (int i = 0; i < 10; i++) rf_poll(3);
 		int gone = 0; READS(-104, 46); for (int i = 0; i < 3000; i++) { rf_poll(3); gone += !rf.open; } check("a weak station noisier than SQ 3 lets in: open for a minute", !gone, "it shut");
-		gone = 0; for (int i = 0; i < 3000; i++) { if (i % 80 < 75) READS(-100, 70); else READS(-90, 35); rf_poll(3); gone += !rf.open; }
-		check("a station that reads as noise for 1.5 s at a time: open for a minute", !gone, "it shut");
+		gone = 0; for (int i = 0; i < 3000; i++) { if (i % 80 < 22) READS(-100, 70); else READS(-90, 35); rf_poll(3); gone += !rf.open; }
+		check("a station that reads as noise for 0.4 s at a time: open for a minute", !gone, "it shut");
+		// nothing learnt: each tail is short wherever the receiver has been in between, and whatever it read there
+		for (int k = 0; k < 4; k++) {
+			static const char *const how[4] = { "at once after the tune", "after a scan", "after a nap", "after a transmission" }; int worst = 0;
+			for (int q = 1; q <= 9; q += 2) for (int lv = -20; lv >= -90; lv -= 10) {
+				start(0x4819); rf_tune(152337500, 0, 0); READS(-156, 60); for (int i = 0; i < 50; i++) rf_poll(q);
+				if (k == 1) for (int v = 0; v < 5; v++) { rf_tune(151820000, 0, 0); READS(-156, 60); for (int i = 0; i < 4; i++) rf_poll(q); rf_tune(152337500, 0, 0); for (int i = 0; i < 4; i++) rf_poll(q); }
+				if (k == 2) { rf_sleep(1); rf_sleep(0); } if (k == 3) { rf_tx_on(151820000, 0, 1, 0, 0); rf_tx_off(); }
+				rf_tune(151820000, 0, 0); READS(lv, 5); for (int i = 0; i < 50; i++) rf_poll(q);
+				int n = rf.open ? 0 : 999; READS(-104, 60); while (rf.open && n < 999) { rf_poll(q); n++; } if (n > worst) worst = n;
+			}
+			char d[64]; sprintf(d, "%d ms", worst * 20); sprintf(nm, "a channel 50 dB over the quiet reading, %s: shut in half a second", how[k]); check(nm, worst <= 25, d);
+		}
 		#undef READS
 	}
 	printf(fails ? "FAILED: %d\n" : "all %d checks passed\n", fails ? fails : oks);
