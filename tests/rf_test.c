@@ -391,6 +391,28 @@ int main(void)
 				READS(-85, 5); POLLS(4, 50); n = 0; READS(-104, 60); SHUTS(4, n); if (n > worst) worst = n; }
 			char d[64]; sprintf(d, "learnt %d times, %d ms", low, worst * 20); check("one reading of -156 as the time limit runs out isn't learnt: the next tail is short", !low && worst <= 13, d);
 		}
+		{ // a radio's own readings: an empty channel at -134 that reads -168 for seconds at a time while the squelch is shut,
+		  // and -128 again as a station goes. The first tail on the band may be long, the later ones not
+			#define LV(db) ((db) + (section == 'B' ? 36 : 0))	// (as the radio shows it: section B's is 36 dB under its reading)
+			#define NZ(db) READS(LV(db) + (i_ * 7) % 5, 50 + (i_ * 5) % 12)
+			#define IDLE(db, n) for (int i_ = 0; i_ < (n); i_++) { NZ(db); rf_poll(5); }
+			#define TAIL(sta, db, n) do { READS(LV(sta), 20); POLLS(5, 100); n = 0; for (int i_ = 0; rf.open && i_ < 3000; i_++) { NZ(db); rf_poll(5); n++; } } while (0)
+			int n1, n2, n3, n4; char d[80];
+			start(0x4829); rf_tune(147195000, 0, 0); IDLE(-136, 300); IDLE(-170, 200); TAIL(-108, -130, n1); IDLE(-136, 200); IDLE(-170, 200); TAIL(-108, -130, n2);
+			sprintf(d, "%d ms, then %d ms", n1 * 20, n2 * 20); check("a level far too low while shut: long tails end with the first", n2 <= 13, d);
+			rf_tune(145470000, 0, 0); IDLE(-136, 100); IDLE(-173, 200); TAIL(-113, -138, n3);
+			sprintf(d, "%d ms", n3 * 20); check("another channel of the band goes by that tail", n3 <= 13, d);
+			for (int k = 0; k < 50; k++) { rf_tune(147195000, 0, 0); IDLE(-170, 4); rf_tune(145470000, 0, 0); IDLE(-170, 4); } rf_tune(147195000, 0, 0); TAIL(-108, -130, n4);
+			sprintf(d, "%d ms", n4 * 20); check("a scan past it doesn't bring the long tail back", n4 <= 13, d);
+			// a weak station that reads as noise now and then is no tail: its level isn't taken for the empty channel's
+			start(0x4829); rf_tune(147195000, 0, 0); IDLE(-136, 300); READS(LV(-116), 30); POLLS(5, 100); int gone = 0;
+			for (int k = 0; k < 3000; k++) { READS(LV(-116), k % 60 < 40 ? 55 : 30); rf_poll(5); gone += !rf.open; }
+			sprintf(d, "shut for %d of 3000", gone); check("a weak station that reads as noise for 0.8 s at a time stays open", !gone, d);
+			#undef LV
+			#undef NZ
+			#undef IDLE
+			#undef TAIL
+		}
 		#undef POLLS
 		#undef SHUTS
 		#undef READS

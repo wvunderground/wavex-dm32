@@ -131,6 +131,7 @@ static uint16_t cur_tone;
 static uint8_t sq_empty;	// #259: polls, while open, that the noise has said the channel is empty
 static uint8_t sq_over;	// polls the noise has been over the threshold while open (the squelch tail)
 static int16_t sq_sta;	// #259: the level of the station that is on, while the noise reading says it is there; sinks 1 dB a poll. 0: none
+static struct { int16_t sta, a, b, low; uint8_t n; } tl;	// #259: the tail being measured: the station's level, the last two readings, the result, the readings
 static int16_t sq_was[2];	// #259: the two levels read before this one
 static int16_t sq_pk;		// 1.7: the level while open, its peak falling 3 dB a poll (the squelch tail: a carrier that went)
 static int settle;		// readings to skip after a tune: the noise reading needs ~40 ms
@@ -419,7 +420,7 @@ void rf_tune_tone(uint32_t hz, int wide, uint16_t ctcss_x10, uint16_t dcs)
 	am_set(am && !want_ssb);
 	ssb_set(want_ssb);
 	if (want_ssb) am = 1;		// the squelch / level code takes it as AM below
-	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0; sq_sta = 0;	// a new frequency: no tail carried over
+	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0; sq_sta = 0; tl.sta = 0;	// a new frequency: no tail carried over
 	if (decode_route) c7_fm_rx(wide);
 	rf.hz = hz; rf.am = (uint8_t)am; rf.open = 0; rf.carrier = 0;
 }
@@ -475,22 +476,60 @@ static void low_learn(int16_t *db, low_t *l, int dbm, int up_n)
 // under it, and then the channel's noise held the squelch open as a weak station would. By frequency, the last one kept
 // in each place; what is counted so far too, as a scan looks at an empty channel for only two readings at a time
 #define NFLOOR 128
-static struct { uint32_t hz; int16_t db; low_t l; } chan_low[NFLOOR];
+static struct { uint32_t hz; int16_t db; low_t l; int16_t tail, top; } chan_low[NFLOOR];	// (top: the highest db has been)
+// The level while shut can read 15-30 dB lower for seconds at a time than as a station goes (seen on a radio: -168, then
+// -128 in the tail), and the noise then held the squelch open again. So the level right after a station has gone is kept
+// too, for the channel, and the last one of the 100 MHz as a first guess for a channel without one: never over what that
+// channel itself has read empty, as the last one may have been a far noisier channel. The higher of the two counts
+static int16_t band_tail[14];
+#define BAND_LESS 4		// dB: the guess is another channel's
+static int band_slot(uint32_t hz) { uint32_t s = hz / 100000000u; return (int)(s > 13u ? 13u : s); }
 static unsigned floor_slot(uint32_t hz) { return (unsigned)((hz / 1250u * 2654435761u) >> 25); }
-static int chan_floor(void) { unsigned k = floor_slot(cur_hz); return chan_low[k].hz == cur_hz ? chan_low[k].db : 0; }
+static int chan_floor(void)
+{
+	unsigned k = floor_slot(cur_hz);
+	if (chan_low[k].hz != cur_hz || !chan_low[k].db) return 0;
+	int f = chan_low[k].db, t = chan_low[k].tail, g = band_tail[band_slot(cur_hz)];
+	if (!t && g) t = g - BAND_LESS < chan_low[k].top ? g - BAND_LESS : chan_low[k].top;
+	return t && t > f ? t : f;
+}
 static void floor_learn(int dbm)
 {
 	unsigned k = floor_slot(cur_hz);
-	if (chan_low[k].hz != cur_hz) { chan_low[k].hz = cur_hz; chan_low[k].db = 0; chan_low[k].l = (low_t){ 0 }; }
+	if (chan_low[k].hz != cur_hz) { chan_low[k].hz = cur_hz; chan_low[k].db = chan_low[k].tail = chan_low[k].top = 0; chan_low[k].l = (low_t){ 0 }; }
 	low_learn(&chan_low[k].db, &chan_low[k].l, dbm, 50);	// (1 dB a second: faster, it crept up into the noise and weak stations lost their hold)
 	// the 10 MHz one too, which the S-meter takes off: in a scan's two readings a channel, three in a row under it never came
+	if (!chan_low[k].top || chan_low[k].db > chan_low[k].top) chan_low[k].top = chan_low[k].db;
 	int16_t c = chan_low[k].db, *q = &quiet_db[quiet_slot(cur_hz)];
 	if (c && c < *q) *q = c;
 }
 static void floor_set(int dbm)
 {
 	unsigned k = floor_slot(cur_hz);
+	if (chan_low[k].hz != cur_hz) chan_low[k].tail = chan_low[k].top = 0;
 	chan_low[k].hz = cur_hz; chan_low[k].db = (int16_t)dbm; chan_low[k].l = (low_t){ 0 };
+}
+// The level as a station has gone: readings 4 to 15 of plain noise after it (the first may still be sinking), the lowest
+// "highest of three" as low_learn. Any reading of a signal starts over, and a level not well under the station's is a
+// weak station that reads as noise, not the empty channel
+static void tail_learn(int dbm, int noise)
+{
+	if (open_now && noise < 43) { tl.sta = (int16_t)(tl.n || !tl.sta || dbm > tl.sta ? dbm : tl.sta - (tl.sta > dbm)); tl.n = 0; tl.low = 0; return; }
+	if (!tl.sta) return;
+	if (noise < 43) { tl.n = 0; tl.low = 0; if (!open_now) tl.sta = 0; return; }
+	int top = dbm > tl.a ? dbm : tl.a; if (tl.b > top) top = tl.b;
+	tl.b = tl.a; tl.a = (int16_t)dbm;
+	if (++tl.n < 6) return;
+	if (!tl.low || top < tl.low) tl.low = (int16_t)top;
+	if (tl.n < 15) return;
+	if (open_now) { tl.n = 14; return; }		// (still held open: until it shuts)
+	if (tl.low <= tl.sta - 8) {
+		unsigned k = floor_slot(cur_hz);
+		if (chan_low[k].hz != cur_hz) { chan_low[k].hz = cur_hz; chan_low[k].db = tl.low; chan_low[k].top = 0; chan_low[k].l = (low_t){ 0 }; }
+		if (!chan_low[k].db) chan_low[k].db = tl.low;
+		chan_low[k].tail = band_tail[band_slot(cur_hz)] = tl.low;
+	}
+	tl.sta = 0;
 }
 // Squelch levels: 0 always open; 1..9 open as the chip's noise reading falls under a threshold, 3 dB apart.
 // Without a signal the reading is 43-63; a strong carrier reads about 8
@@ -514,9 +553,11 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 		low_learn(&quiet_db[qs], &ql, dbm, 100);
 		if (noise >= 43 && !dmr_mode) floor_learn(dbm);	// (only what not even SQ 1 opens on: not a carrier with another tone)
 	}
+	if (!cur_am && !cur_ssb && !dmr_mode && !forced_mute) tail_learn(dbm, noise); else tl.sta = 0;
 	rf.quiet = quiet_db[qs];
 	int q0 = chan_floor();
 	rf.floor = (int16_t)q0;
+	int f0 = q0 ? chan_low[floor_slot(cur_hz)].db : quiet_db[qs];	// as read while shut, without the tail's
 	if (!q0) q0 = quiet_db[qs];		// (busy ever since it was tuned)
 	int tone_ok = 1, sub_c = -1;
 	if (!cur_am && (cur_tone || cur_dcs)) {
@@ -583,8 +624,9 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	// fallen 20 dB or more under its peak to within 16 dB of the floor, with the noise reading well into the empty
 	// channel's, has gone too: there the level sank slowly after a close transmitter let go, so "at the floor" came only
 	// as the quarter second ran out. A strong station's multipath (a noisy reading, its level still high) keeps it open
+	// #259: down at the level of the last tail only (f0 is under it), the noise has to say so clearly as well
 	if (sq && open_now && !cur_am && !cur_ssb && q0 && noise >= thr &&
-	    ((sq_pk >= q0 + 12 && dbm <= q0 + 4) || (sq_pk >= q0 + 24 && dbm <= sq_pk - 20 && dbm <= q0 + 16 && noise >= thr + 6))) {
+	    ((sq_pk >= q0 + 12 && dbm <= q0 + 4 && (dbm <= f0 + 4 || noise >= thr + 6)) || (sq_pk >= q0 + 24 && dbm <= sq_pk - 20 && dbm <= q0 + 16 && noise >= thr + 6))) {
 		want = 0; sq_over = 12; rf.ste_n++;
 	}
 	sq_pk = (int16_t)(open_now && dbm < sq_pk - 3 ? sq_pk - 3 : dbm);
