@@ -8,6 +8,8 @@
 #include "../src/settings.h"
 #include "../src/ui.h"
 
+rf_sq_log_t rf_sq_log;
+void rf_sq_levels(int *idle, int *tail, int *band) { *idle = rf.quiet; *tail = *band = 0; }
 rf_status_t rf = { 'A', 0, 0, 0, 55, 0, -128, 0, 0, 0, 0 };
 static uint32_t at;
 int board_rtc_read(uint8_t values[7]) { return 0; }

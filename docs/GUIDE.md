@@ -516,7 +516,7 @@ A few small games.
 - **Find channel**, **Reference** (phonetic alphabet, Q codes, band plans, tones), **Flashlight** (any key ends it).
 - **Save VFO**: the VFO frequency into Memories ("In Memories as ch N").
 - **Clone to radio**: this radio's settings and channels to another WaveX DM-32 over a radio-to-radio cable.
-- **Radio check**: what the radio's chips report, for a bug report. WIRES-X, Reflectors and DMR check are in DIGITAL. **DMR check**: what the DMR modem received and sent, for a DMR bug report (a photo of it tells a lot). **About WaveX**.
+- **Radio check**: what the radio's chips report, for a bug report. <kbd>Up</kbd> / <kbd>Down</kbd>: the Squelch page, with the empty-channel level it goes by, how long the last three squelch tails were, and the last falls of the idle level (a photo of it helps with a report of long tails). WIRES-X, Reflectors and DMR check are in DIGITAL. **DMR check**: what the DMR modem received and sent, for a DMR bug report (a photo of it tells a lot). **About WaveX**.
 
 <table>
 <tr><td align="center" valign="top" width="220"><img src="guide/graph.png" width="200" alt="Signal graph."><br><sub>Signal graph.</sub></td><td align="center" valign="top" width="220"><img src="guide/tonescan.png" width="200" alt="Tone scan."><br><sub>Tone scan.</sub></td><td align="center" valign="top" width="220"><img src="guide/smeter.png" width="200" alt="S-meter."><br><sub>S-meter.</sub></td></tr>

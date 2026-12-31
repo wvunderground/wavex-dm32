@@ -391,6 +391,36 @@ int main(void)
 				READS(-85, 5); POLLS(4, 50); n = 0; READS(-104, 60); SHUTS(4, n); if (n > worst) worst = n; }
 			char d[64]; sprintf(d, "learnt %d times, %d ms", low, worst * 20); check("one reading of -156 as the time limit runs out isn't learnt: the next tail is short", !low && worst <= 13, d);
 		}
+		{ // a radio's own readings: an empty channel at -134 that reads -168 for seconds at a time while the squelch is shut,
+		  // and -128 again as a station goes. The first tail on the band may be long, the later ones not
+			#define LV(db) ((db) + (section == 'B' ? 36 : 0))	// (as the radio shows it: section B's is 36 dB under its reading)
+			#define NZ(db) READS(LV(db) + (i_ * 7) % 5, 50 + (i_ * 5) % 12)
+			#define IDLE(db, n) for (int i_ = 0; i_ < (n); i_++) { NZ(db); rf_poll(5); }
+			#define TAIL(sta, db, n) do { READS(LV(sta), 20); POLLS(5, 100); n = 0; for (int i_ = 0; rf.open && i_ < 3000; i_++) { NZ(db); rf_poll(5); n++; } } while (0)
+			int n1, n2, n3, n4; char d[80];
+			start(0x4829); rf_tune(147195000, 0, 0); IDLE(-136, 300); IDLE(-170, 200); TAIL(-108, -130, n1); IDLE(-136, 200); IDLE(-170, 200); TAIL(-108, -130, n2);
+			sprintf(d, "%d ms, then %d ms", n1 * 20, n2 * 20); check("a level far too low while shut: long tails end with the first", n2 <= 13, d);
+			rf_tune(145470000, 0, 0); IDLE(-136, 100); IDLE(-173, 200); TAIL(-113, -138, n3);
+			sprintf(d, "%d ms", n3 * 20); check("another channel of the band goes by that tail", n3 <= 13, d);
+			for (int k = 0; k < 50; k++) { rf_tune(147195000, 0, 0); IDLE(-170, 4); rf_tune(145470000, 0, 0); IDLE(-170, 4); } rf_tune(147195000, 0, 0); TAIL(-108, -130, n4);
+			sprintf(d, "%d ms", n4 * 20); check("a scan past it doesn't bring the long tail back", n4 <= 13, d);
+			// a weak station that reads as noise now and then is no tail: its level isn't taken for the empty channel's
+			start(0x4829); rf_tune(147195000, 0, 0); IDLE(-136, 300); READS(LV(-116), 30); POLLS(5, 100); int gone = 0;
+			for (int k = 0; k < 3000; k++) { READS(LV(-116), k % 60 < 40 ? 55 : 30); rf_poll(5); gone += !rf.open; }
+			sprintf(d, "shut for %d of 3000", gone); check("a weak station that reads as noise for 0.8 s at a time stays open", !gone, d);
+			// what Radio check's Squelch page shows of it
+			start(0x4829); memset(&rf_sq_log, 0, sizeof rf_sq_log); t_ms = 5000; rf_tune(446000000, 0, 0); IDLE(-136, 100);
+			TAIL(-108, -130, n1); int i1, t1, b1; check("the squelch log: a short tail", rf_sq_log.tails == 1 && !rf_sq_log.slow && rf_sq_log.tail[0].hz == 446000000 && rf_sq_log.tail[0].ms == n1 * 20 && rf_sq_log.tail[0].at == 5000 && rf_sq_log.tail[0].sta == -108, "");
+			IDLE(-134, 60); rf_sq_levels(&i1, &t1, &b1); check("... no fall of the level, and the levels", !rf_sq_log.drops && i1 < -130 && i1 > -140 && t1 < -124 && t1 > -132 && b1 == t1, "");
+			IDLE(-170, 50); rf_sq_levels(&i1, &t1, &b1); check("... a fall of it is logged once", rf_sq_log.drops == 1 && rf_sq_log.drop[0].was > -140 && rf_sq_log.drop[0].now < -160 && i1 < -160 && t1 > -132, "");
+			memset(chan_low, 0, sizeof chan_low); memset(band_tail, 0, sizeof band_tail); IDLE(-170, 50); TAIL(-108, -130, n1);
+			sprintf(d, "%d ms, %d", n1 * 20, rf_sq_log.tail[1].ms); check("... a long tail counts as one", rf_sq_log.tails == 2 && rf_sq_log.slow == 1 && rf_sq_log.tail[1].ms == n1 * 20 && n1 > 50, d);
+			IDLE(-134, 60); int c1 = rf_sq_log.tails; READS(LV(-108), 20); POLLS(5, 20); rf_tune(446100000, 0, 0); IDLE(-134, 50); check("... a change of channel is no tail", rf_sq_log.tails == c1, "");
+			#undef LV
+			#undef NZ
+			#undef IDLE
+			#undef TAIL
+		}
 		#undef POLLS
 		#undef SHUTS
 		#undef READS

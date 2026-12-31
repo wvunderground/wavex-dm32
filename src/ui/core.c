@@ -372,6 +372,7 @@ void open_app(ui_app_t id)
 	if (id == A_CB) cb_open();
 	if (id == A_TONE) tone_open();
 	if (id == A_WEATHER) weather_open();
+	if (id == A_RADIOCHK) radiochk_open();
 	if (id == A_REPEAT) repeaters_open();
 	if (id == A_APRS) { aprs_open(); led_unread &= (uint8_t)~1; }
 	if (id == A_PAGER) { pager_open(); led_unread &= (uint8_t)~4; }

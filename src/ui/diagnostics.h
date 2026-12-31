@@ -4,6 +4,7 @@
 
 void radiochk_draw(int full);
 void radiochk_key(int key);
+void radiochk_open(void);	// on its first page
 void dmrchk_draw(int full);
 void dmrchk_tick(uint32_t ms, int visible);
 void dmrchk_key(int key);

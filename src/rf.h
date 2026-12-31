@@ -23,6 +23,15 @@ typedef struct {
 } rf_status_t;
 extern rf_status_t rf;
 
+// #259: what the squelch did lately, for Radio check's Squelch page: the last three times it shut after a station, and
+// the last three times a channel's level read while shut fell by 10 dB or more at once. Since power-on
+#define SQ_SLOW_MS 500
+typedef struct { uint32_t hz, at; int16_t sta, end; uint16_t ms; } sq_tail_t;	// the station's level, the last one, the noise heard
+typedef struct { uint32_t hz, at; int16_t was, now; } sq_drop_t;
+typedef struct { sq_tail_t tail[3]; sq_drop_t drop[3]; uint16_t tails, slow, drops; } rf_sq_log_t;	// tail[(tails - 1) % 3] is the newest; slow: SQ_SLOW_MS and over
+extern rf_sq_log_t rf_sq_log;
+void rf_sq_levels(int *idle, int *tail, int *band);	// the channel's level read while shut, as its last station went, and the band's guess: dBm, 0 none
+
 void rf_init(void);
 void rf_tune(uint32_t hz, int wide, uint16_t ctcss_x10);	// receive; 108-136 MHz is AM
 void rf_tune_tone(uint32_t hz, int wide, uint16_t ctcss_x10, uint16_t dcs);	// dcs: octal code, bit 15 inverted
