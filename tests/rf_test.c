@@ -25,7 +25,7 @@ static uint16_t regs[128];
 static struct { uint8_t r; uint16_t v; } wlog[4096]; static int nlog;
 static int cs = 1, ck, dout, nbits, reading, rdbit; static uint32_t sh; static uint16_t rdval;
 static int pins[128];
-static uint16_t on_read(uint8_t r) { return regs[r]; }
+static uint16_t on_read(uint8_t r) { return r == 0x0C && (regs[0x67] & 0x1FF) < 138 ? regs[r] | 0x80 : regs[r]; }	// (bit 7: the weak-signal filter)
 static void frame_end(void) { if (!reading && nbits == 24) { uint8_t r = (sh >> 16) & 0x7F; uint16_t v = sh & 0xFFFF; if (r) regs[r] = v;	/* (register 0 keeps the chip's ID) */ if (nlog < 4096) { wlog[nlog].r = r; wlog[nlog].v = v; nlog++; } } }
 static void t_pin_write(int pin, int v)
 {
@@ -317,6 +317,14 @@ int main(void)
 				int n = rf.open ? 0 : 999; READS(-104, 60); while (rf.open && n < 999) { rf_poll(q); n++; } if (n > worst) worst = n;
 			}
 			char d[64]; sprintf(d, "%d ms", worst * 20); sprintf(nm, "a channel 50 dB over the quiet reading, %s: shut in half a second", how[k]); check(nm, worst <= 25, d);
+		}
+		{ // the two filters: a station of 20 dB SINAD reads 30 or 53 by its level, one of 12 dB 46 or 62; an empty channel 57 and up, or 75 and up
+			int ok = 1; static const struct { int db, n, open; } T[] = { {-110,30,1},{-80,53,1},{-110,46,1},{-80,62,1},{-110,57,0},{-80,75,0},{-84,90,0},{-125,62,0} };
+			char d[128] = ""; for (unsigned i = 0; i < sizeof T / sizeof *T; i++) { start(0x4819); rf_tune(406412500, 0, 0); READS(T[i].db, T[i].n); for (int k = 0; k < 20; k++) rf_poll(1); if (rf.open != T[i].open) { ok = 0; sprintf(d + strlen(d), "%d dBm %d: %d; ", T[i].db, T[i].n, rf.open); } }
+			check("SQ 1 opens on the same station with either receive filter, and not on an empty channel", ok, d);
+			start(0x4819); rf_tune(406412500, 0, 0); int op = 0; for (int i = 0; i < 3000; i++) { READS(-118, i % 7 ? 61 : 47); rf_poll(1); op += rf.open; }
+			check("SQ 1: single readings of 47 on an empty channel don't open it", !op, "open");
+			start(0x4829); rf_tune(406412500, 0, 0); READS(-80 + 36, 50); for (int k = 0; k < 20; k++) rf_poll(1); check("section B: as before", !rf.open, "open");
 		}
 		#undef READS
 	}

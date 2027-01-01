@@ -129,6 +129,7 @@ static int cur_am, cur_wide, open_now, forced_mute;
 static uint16_t cur_tone;
 #define SQ_HOLD 25		// #259: polls of 20 ms: half a second, while the level is still near the station's
 #define SQ_ROOM 12		// #259: dB under the station that was on
+static uint8_t sq_last = 255;	// the noise reading before this one
 static uint8_t sq_empty;	// #259: polls, while open, that the noise has said the channel is empty
 static uint8_t sq_over;	// polls the noise has been over the threshold while open (the squelch tail)
 static int16_t sq_sta;	// #259: the level of the station that is on, while the noise reading says it is there; sinks 1 dB a poll. 0: none
@@ -418,7 +419,7 @@ void rf_tune_tone(uint32_t hz, int wide, uint16_t ctcss_x10, uint16_t dcs)
 	am_set(am && !want_ssb);
 	ssb_set(want_ssb);
 	if (want_ssb) am = 1;		// the squelch / level code takes it as AM below
-	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0; sq_sta = 0;	// a new frequency: no tail carried over
+	cur_hz = hz; cur_wide = wide; settle = 2; sq_over = 12; sq_empty = 0; sq_sta = 0; sq_last = 255;	// a new frequency: no tail carried over
 	if (decode_route) c7_fm_rx(wide);
 	rf.hz = hz; rf.am = (uint8_t)am; rf.open = 0; rf.carrier = 0;
 }
@@ -457,6 +458,15 @@ static int16_t quiet_db[131];
 static uint8_t quiet_t;
 static int quiet_slot(uint32_t hz) { uint32_t s = hz / 10000000u; return (int)(s > 130u ? 130u : s); }
 int rf_quiet_dbm(void) { return quiet_db[quiet_slot(cur_hz)]; }
+// The FD6818 has two receive filters and takes the weak-signal one (0x0C bit 7) under about -91 dBm. The noise reading of the
+// same signal is some 15 to 24 higher with the other: 47 or 62 at 12 dB SINAD, 30 or 53 at 20 (measured by RadioFoundry,
+// hardware-dm32.md 8.4, MIT). Read alike, a good station on a channel with a high level never opened the squelch.
+// This puts both on the weak-signal filter's scale. Section A only: B's isn't known
+static int noise_even(int n, int weak)
+{
+	if (weak) return n;
+	return n < 52 ? n * 28 / 52 : n < 59 ? 28 + (n - 52) * 2 : n < 65 ? 42 + (n - 59) * 10 / 6 : n - 13;
+}
 // Squelch levels: 0 always open; 1..9 open as the chip's noise reading falls under a threshold, 3 dB apart.
 // Without a signal the reading is 43-63; a strong carrier reads about 8
 void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channel listens for (1.3)
@@ -466,7 +476,9 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	if (section == '-') return;
 	if (settle) { settle--; return; }
 	uint16_t r67 = fd_rd(0x67), r65 = fd_rd(0x65);
+	uint16_t r0c = fd_rd(0x0C);
 	int noise = r65 & 0xFF;
+	if (section == 'A' && !cur_am && !cur_ssb) noise = noise_even(noise, r0c & 0x80);
 	int dbm = (int)((r67 & 0x1FF) >> 1) - 160 - (section == 'B' ? RSSI_B_DB : 0);
 	if (cur_am || cur_ssb) { dbm -= am_gain[am_i].db; am_step(r67); }
 	rf.rssi_raw = r67 & 0x1FF;
@@ -482,7 +494,7 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	if (!cur_am && (cur_tone || cur_dcs)) {
 		// 1.2.1: as the stock firmware's squelch state: found opens at once and counts for 300 ms after; the other
 		// station's tail (found gone) shuts at once, so the end of a transmission makes no noise burst
-		uint16_t c = fd_rd(0x0C);
+		uint16_t c = r0c;
 		int found = SUB_FOUND(c) || (sub_seen & 1), tail = SUB_TAIL(c) || (sub_seen & 2);
 		sub_seen = 0;
 		if (found) sub_hold = SUB_HOLD;
@@ -497,6 +509,14 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	// opens at once; closes only after the noise has stayed over the threshold for a while (a fading or weak
 	// station, NOAA weather at the edge, mustn't chop in and out), with a little more room once open
 	int want = open_now ? noise < thr + 6 : noise < thr;
+	// SQ 1 to 3 open on weaker stations: under 50, 45, 40, two readings in a row (an empty channel reads 57 or more, a
+	// single reading up to 5 less), and stay to 53 at most. SQ 4 and up as before
+	if (section == 'A' && !cur_am && sq >= 1 && sq <= 3) {
+		int t = 55 - 5 * sq;
+		if (open_now ? noise < (t + 6 < 53 ? t + 6 : 53) : noise < t && sq_last < t) want = 1;
+	}
+	int near = want;		// (a station is there, by the noise reading)
+	sq_last = (uint8_t)noise;
 	// a strong signal keeps it open whatever the noise reading says: tilting the radio near a strong station (NOAA)
 	// made multipath that read as noise and closed it for a second at a time, where the UV-32 kept playing.
 	// The level goes up with the squelch setting: SQ 1 -106 dBm ... SQ 9 -90 dBm, all over the quiet-channel reading
@@ -512,7 +532,7 @@ void rf_poll(int sq)		// sq < 0: Monitor: open, whatever tone or code the channe
 	// level is held against the station that was on, not against an empty channel: within SQ_ROOM of it, half a second at
 	// most. Nothing is learnt, so a scan, the battery saver or a transmission has nothing to spoil
 	if (!sq || !open_now) sq_sta = 0;
-	if (sq && noise < (open_now ? thr + 6 : thr)) sq_sta = (int16_t)(!sq_sta || dbm >= sq_sta ? dbm : sq_sta - 1);
+	if (sq && near) sq_sta = (int16_t)(!sq_sta || dbm >= sq_sta ? dbm : sq_sta - 1);
 	// only noise that not even SQ 1 takes for a signal counts: a weak station that reads between the two stays
 	if (!open_now || noise < 43) sq_empty = 0;
 	else if (noise < 43 + 6) sq_empty = sq_empty > 2 ? sq_empty - 2 : 0;
